@@ -2,7 +2,7 @@ SHELL := /bin/bash
 
 COMPOSE_FILE := docker/docker-compose.yml
 DOCKER_COMPOSE := docker compose -f $(COMPOSE_FILE)
-SERVICES := postgres django chainlit
+SERVICES := scheduler chainlit
 ENV_FILE ?= .env
 DEPLOY_ENV_FILE ?=
 TF_DIR ?= infra/terraform
@@ -20,10 +20,10 @@ endef
 
 .PHONY: help build up upd up-detached down clean start stop restart ps logs pull \
 	tf-init tf-fmt tf-validate tf-plan tf-apply tf-destroy tf-output bootstrap update bootstrap-prod update-prod \
-	up-postgres up-django up-chainlit \
-	logs-postgres logs-django logs-chainlit \
-	restart-postgres restart-django restart-chainlit \
-	shell-postgres shell-django shell-chainlit
+	up-scheduler up-chainlit \
+	logs-scheduler logs-chainlit \
+	restart-scheduler restart-chainlit \
+	shell-scheduler shell-chainlit
 
 help:
 	@printf "Available targets:\n"
@@ -146,38 +146,26 @@ bootstrap-prod:
 update-prod:
 	@$(MAKE) update DEPLOY_ENV_FILE=.env.production
 
-up-postgres:
-	$(DOCKER_COMPOSE) up -d postgres
-
-up-django:
-	$(DOCKER_COMPOSE) up -d django
+up-scheduler:
+	$(DOCKER_COMPOSE) up -d scheduler
 
 up-chainlit:
 	$(DOCKER_COMPOSE) up -d chainlit
 
-logs-postgres:
-	$(DOCKER_COMPOSE) logs -f postgres
-
-logs-django:
-	$(DOCKER_COMPOSE) logs -f django
+logs-scheduler:
+	$(DOCKER_COMPOSE) logs -f scheduler
 
 logs-chainlit:
 	$(DOCKER_COMPOSE) logs -f chainlit
 
-restart-postgres:
-	$(DOCKER_COMPOSE) restart postgres
-
-restart-django:
-	$(DOCKER_COMPOSE) restart django
+restart-scheduler:
+	$(DOCKER_COMPOSE) restart scheduler
 
 restart-chainlit:
 	$(DOCKER_COMPOSE) restart chainlit
 
-shell-postgres:
-	$(DOCKER_COMPOSE) exec postgres sh
-
-shell-django:
-	$(DOCKER_COMPOSE) exec django sh
+shell-scheduler:
+	$(DOCKER_COMPOSE) exec scheduler sh
 
 shell-chainlit:
 	$(DOCKER_COMPOSE) exec chainlit sh

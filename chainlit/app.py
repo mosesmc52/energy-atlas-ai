@@ -11,11 +11,9 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.parse
 from time import perf_counter
 
 import pandas as pd
-import requests
 from dotenv import find_dotenv, load_dotenv
 
 load_dotenv(find_dotenv())
@@ -27,31 +25,11 @@ else:
     proj_root = cwd  # if you launched from project root
 if str(proj_root) not in sys.path:
     sys.path.insert(0, str(proj_root))
-app_root = proj_root / "app"
-if app_root.exists() and str(app_root) not in sys.path:
-    sys.path.insert(0, str(app_root))
-
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "main.settings")
-os.environ.setdefault(
-    "DJANGO_CONFIGURATION",
-    (
-        "Production"
-        if os.getenv("DJANGO_DEBUG", "").strip().lower() == "false"
-        else "Development"
-    ),
-)
-from main.sentry import init_sentry
-
-init_sentry(service_name="energy-atlas-chainlit", use_django_integration=False)
-
-from configurations.importer import install
-
-install()
-
-import django
 from openai import OpenAI
 
-django.setup()
+from utils.sentry import init_sentry
+
+init_sentry(service_name="energy-atlas-chainlit")
 
 import chainlit as cl
 from agents.energy_atlas_agent import AgentOutcome, EnergyAtlasAgent
@@ -61,7 +39,7 @@ from agents.guardrails import (
     looks_like_general_energy_question,
 )
 from agents.router import normalize_query
-from alerts.services import (
+from signals import (
     build_signal_evaluator,
     is_builtin_signal_id,
     parse_signal_question,
@@ -73,7 +51,6 @@ from charts.plotly_renderer import (
     should_render_storage_change_summary_cards,
     should_render_timeseries_summary_cards,
 )
-from django.conf import settings
 from executer import MetricExecutor
 from schemas.answer import StructuredAnswer
 from schemas.chart_spec import ChartSpec
@@ -90,7 +67,6 @@ DEBUG_ENABLED = os.getenv("ATLAS_DEBUG", "").strip().lower() in {
     "on",
 }
 
-SHARE_ACTION_NAME = "share_structured_answer"
 ANALYTICS_MESSAGE_TYPE = "energy_atlas_analytics"
 OPENAI_CLIENT = OpenAI()
 _GLOBAL_DEPS: dict[str, object] | None = None
@@ -264,54 +240,11 @@ def _general_energy_answer(question: str, previous_context: str = "") -> str:
     return answer
 
 
-def _share_api_base_url() -> str:
-    explicit_base = os.getenv("ATLAS_BACKEND_URL", "").strip().rstrip("/")
-    if explicit_base:
-        return explicit_base
-
-    app_url = str(getattr(settings, "APP_URL", "") or "").strip().rstrip("/")
-    if app_url:
-        return app_url
-
-    return "http://127.0.0.1:8000"
-
-
-def _create_shared_answer(question: str, response_json: dict) -> str:
-    response = requests.post(
-        f"{_share_api_base_url()}/api/shared-answers/",
-        json={
-            "question": question,
-            "response_json": response_json,
-        },
-        timeout=15,
-    )
-    try:
-        response.raise_for_status()
-    except requests.HTTPError:
-        logger.warning(
-            "Share API request failed: status=%s body=%s payload=%s",
-            response.status_code,
-            response.text[:2000],
-            response_json,
-        )
-        raise
-    payload = response.json()
-    share_url = str(payload.get("url") or "").strip()
-    if not share_url:
-        raise ValueError("Share API returned no URL")
-    return share_url
-
-
 def _display_metric_name(metric: str) -> str:
     text = (metric or "").strip()
     if "_" in text:
         return text.replace("_", " ").title()
     return text or "Metric"
-
-
-def _alert_create_url(signal_id: str, title: str) -> str:
-    query = urllib.parse.urlencode({"signal_id": signal_id, "title": title})
-    return f"/alerts/new/?{query}"
 
 
 def _forecast_direction_from_result(forecast) -> str:
@@ -516,7 +449,7 @@ def format_response(data: StructuredAnswer | dict) -> str:
         sections.append(
             "**Suggested Alerts**\n"
             + "\n".join(
-                f"- **[{item['title']}]({_alert_create_url(item['signal_id'], item['title'])})**  \n  {item['reason']}"
+                f"- **{item['title']}**  \n  {item['reason']}"
                 for item in suggestions
             )
         )
@@ -675,26 +608,6 @@ def get_global_container() -> dict[str, object]:
     return _GLOBAL_DEPS
 
 
-def _build_share_response_json(answer_payload: dict) -> dict:
-    structured_response = answer_payload.get("structured_response")
-    chart_spec = answer_payload.get("chart_spec")
-    data_preview = answer_payload.get("data_preview")
-
-    if hasattr(structured_response, "model_dump"):
-        response_json = structured_response.model_dump(mode="json")
-    elif isinstance(structured_response, dict):
-        response_json = dict(structured_response)
-    else:
-        response_json = {}
-
-    if chart_spec is not None and hasattr(chart_spec, "model_dump"):
-        response_json["chart_spec"] = chart_spec.model_dump(mode="json")
-    if data_preview is not None and hasattr(data_preview, "model_dump"):
-        response_json["data_preview"] = data_preview.model_dump(mode="json")
-
-    return response_json
-
-
 def _response_cache_ttl_seconds() -> int:
     try:
         return max(0, int(os.getenv("ATLAS_RESPONSE_CACHE_TTL_SECONDS", "90")))
@@ -799,7 +712,6 @@ async def set_starters():
 async def on_chat_start():
     # Core deps
     cl.user_session.set("deps", get_global_container())
-    cl.user_session.set("shareable_answers", {})
     await _track_chainlit_event(
         "chat_started",
         is_authenticated=bool(cl.user_session.get("user")),
@@ -1019,25 +931,6 @@ async def on_message(message: cl.Message):
         msg = await cl.Message(content=rendered_content).send()
         if DEBUG_ENABLED:
             logger.info("on_message message_sent id=%s", msg.id)
-        if payload.structured_response is not None:
-            shareable_answers = dict(cl.user_session.get("shareable_answers") or {})
-            shareable_answers[msg.id] = {
-                "question": user_query,
-                "structured_response": payload.structured_response,
-                "chart_spec": payload.chart_spec,
-                "data_preview": payload.data_preview,
-            }
-            cl.user_session.set("shareable_answers", shareable_answers)
-            msg.actions = [
-                cl.Action(
-                    name=SHARE_ACTION_NAME,
-                    label="Share",
-                    tooltip="Create an unlisted share link for this answer",
-                    icon="share",
-                    payload={"message_id": msg.id},
-                )
-            ]
-            await msg.update()
         message_elapsed_ms = (
             (perf_counter() - message_started) * 1000 if DEBUG_ENABLED else 0.0
         )
@@ -1198,39 +1091,3 @@ async def on_message(message: cl.Message):
         # Keep errors visible during development
         details = str(e).strip() or repr(e) or e.__class__.__name__
         await cl.Message(content=f"Error: {details}").send()
-
-
-@cl.action_callback(SHARE_ACTION_NAME)
-async def share_structured_answer(action: cl.Action):
-    message_id = str((action.payload or {}).get("message_id") or "").strip()
-    shareable_answers = cl.user_session.get("shareable_answers") or {}
-    answer_payload = (
-        shareable_answers.get(message_id)
-        if isinstance(shareable_answers, dict)
-        else None
-    )
-    if not answer_payload:
-        await cl.Message(
-            content="This answer is no longer available to share in the current session."
-        ).send()
-        return
-
-    try:
-        response_json = _build_share_response_json(dict(answer_payload))
-        share_url = await asyncio.to_thread(
-            _create_shared_answer,
-            str(answer_payload.get("question") or ""),
-            response_json,
-        )
-    except Exception as e:
-        logger.warning("Share link creation failed: %s", e)
-        await cl.Message(content="Unable to create a share link right now.").send()
-        return
-
-    await cl.Message(
-        content=("**Share Link**\n" f"Unlisted link for this answer only: {share_url}")
-    ).send()
-    await _track_chainlit_event(
-        "shared_answer_created",
-        is_authenticated=bool(cl.user_session.get("user")),
-    )

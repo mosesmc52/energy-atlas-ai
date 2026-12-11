@@ -8,13 +8,10 @@ from types import SimpleNamespace
 import pandas as pd
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-APP_ROOT = PROJECT_ROOT / "app"
-if str(APP_ROOT) not in sys.path:
-    sys.path.insert(0, str(APP_ROOT))
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from alerts.services import ParsedSignal, SignalErrorCode, SignalEvaluator, parse_signal_question
+from signals import ParsedSignal, SignalErrorCode, SignalEvaluator, parse_signal_question
 
 
 class _FakeExecutor:

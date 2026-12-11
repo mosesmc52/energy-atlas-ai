@@ -27,7 +27,7 @@ from answers.response_formatters.natural_gas import (
     format_natural_gas_commentary,
 )
 try:
-    from alerts.services import get_builtin_signal_registry, is_builtin_signal_id
+    from signals import get_builtin_signal_registry, is_builtin_signal_id
 except Exception as exc:
     if (
         not isinstance(exc, (ImportError, ModuleNotFoundError))

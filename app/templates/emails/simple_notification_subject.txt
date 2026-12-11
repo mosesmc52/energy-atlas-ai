@@ -1,1 +1,0 @@
-{{ subject|default:"Energy Atlas Update" }}
